@@ -1,7 +1,12 @@
-from fastapi import FastAPI, UploadFile, File, Form
+﻿from fastapi import FastAPI, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
+
 import shutil
 import os
+from pathlib import Path
+from contextlib import nullcontext
+
+import morse_ai
 
 from backend.whisper_module import transcribe_audio
 from backend.semantic_module import calculate_similarity
@@ -16,6 +21,50 @@ from backend.database import (
     save_analysis,
     get_user_history,
     get_analysis
+)
+
+# ============================================================
+# MORSE AI MONITORING
+# ============================================================
+
+MORSE_ENABLED = bool(os.getenv('MORSE_API_KEY'))
+
+if MORSE_ENABLED:
+    try:
+        morse_ai.init()
+        print('Morse AI monitoring initialized')
+    except Exception as morse_error:
+        MORSE_ENABLED = False
+        print(f'Morse AI initialization skipped: {morse_error}')
+else:
+    print('Morse AI disabled: API key not available')
+
+
+# ============================================================
+# BASE DIRECTORY
+# ============================================================
+
+# Always use the folder containing this api.py file.
+# This prevents problems caused by the terminal's current folder.
+
+BASE_DIR = Path(__file__).resolve().parent
+
+
+# ============================================================
+# DIRECTORIES
+# ============================================================
+
+UPLOAD_DIR = BASE_DIR / "uploads"
+REPORT_DIR = BASE_DIR / "reports"
+
+UPLOAD_DIR.mkdir(
+    parents=True,
+    exist_ok=True
+)
+
+REPORT_DIR.mkdir(
+    parents=True,
+    exist_ok=True
 )
 
 
@@ -38,24 +87,6 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-)
-
-
-# ============================================================
-# DIRECTORIES
-# ============================================================
-
-UPLOAD_DIR = "uploads"
-REPORT_DIR = "reports"
-
-os.makedirs(
-    UPLOAD_DIR,
-    exist_ok=True
-)
-
-os.makedirs(
-    REPORT_DIR,
-    exist_ok=True
 )
 
 
@@ -123,383 +154,468 @@ async def analyze_audio_api(
     topic: str = Form(...),
 
     user_id: int = Form(...)
+
 ):
 
     try:
+        with (morse_ai.run("VBCUA audio analysis") if MORSE_ENABLED else nullcontext()):
 
-        # ----------------------------------------------------
-        # STEP 1: SAVE UPLOADED AUDIO
-        # ----------------------------------------------------
+            # ====================================================
+            # STEP 1: SAVE UPLOADED AUDIO
+            # ====================================================
 
-        safe_filename = os.path.basename(
-            file.filename
-        )
+            # Protect against directory traversal
+            safe_filename = os.path.basename(
+                file.filename
+            )
 
-        file_path = os.path.join(
-            UPLOAD_DIR,
-            safe_filename
-        )
+            file_path = UPLOAD_DIR / safe_filename
 
-        with open(
-            file_path,
-            "wb"
-        ) as buffer:
+            with open(
+                file_path,
+                "wb"
+            ) as buffer:
 
-            shutil.copyfileobj(
-                file.file,
-                buffer
+                shutil.copyfileobj(
+                    file.file,
+                    buffer
+                )
+
+
+            # Convert Path to string for existing modules
+            audio_file_path = str(file_path)
+
+
+            # ====================================================
+            # STEP 2: SPEECH TO TEXT
+            # ====================================================
+
+            transcript = transcribe_audio(
+                audio_file_path
             )
 
 
-        # ----------------------------------------------------
-        # STEP 2: SPEECH TO TEXT
-        # ----------------------------------------------------
+            # ====================================================
+            # STEP 3: AI + SEMANTIC EVALUATION
+            #
+            # calculate_similarity():
+            #
+            # 1. Sends topic + transcript to Gemini
+            # 2. Gets the correct conceptual answer
+            # 3. Evaluates the student's answer
+            # 4. Uses Sentence-BERT semantic similarity
+            # 5. Returns the combined semantic score
+            # ====================================================
 
-        transcript = transcribe_audio(
-            file_path
-        )
-
-
-        # ----------------------------------------------------
-        # STEP 3: AI + SEMANTIC EVALUATION
-        #
-        # calculate_similarity() now:
-        #
-        # 1. Sends topic + transcript to Gemini
-        # 2. Gets the correct conceptual answer
-        # 3. Evaluates the student's answer
-        # 4. Uses Sentence-BERT for semantic similarity
-        # 5. Returns the combined semantic score
-        # ----------------------------------------------------
-
-        semantic_result = calculate_similarity(
-            transcript,
-            topic
-        )
-
-
-        # ----------------------------------------------------
-        # STEP 4: AUDIO ANALYSIS
-        #
-        # Existing Librosa/audio analysis is kept.
-        # ----------------------------------------------------
-
-        audio_features = extract_audio_features(
-            file_path,
-            transcript
-        )
-
-
-        # ----------------------------------------------------
-        # STEP 5: WAVEFORM
-        #
-        # Existing waveform generation is kept.
-        # ----------------------------------------------------
-
-        waveform_path = generate_waveform(
-            file_path
-        )
-
-
-        # ----------------------------------------------------
-        # STEP 6: EXISTING FINAL SCORING
-        # ----------------------------------------------------
-
-        score_result = calculate_final_score(
-
-            semantic_result[
-                "similarity_score"
-            ],
-
-            audio_features
-        )
-
-
-        # ====================================================
-        # STEP 7: GET LLM RESULTS
-        # ====================================================
-
-        llm_status = semantic_result.get(
-            "llm_status",
-            "Not Available"
-        )
-
-        llm_score = semantic_result.get(
-            "llm_score",
-            0
-        )
-
-        correct_answer = semantic_result.get(
-            "correct_answer",
-            ""
-        )
-
-        explanation = semantic_result.get(
-            "explanation",
-            ""
-        )
-
-        missing_points = semantic_result.get(
-            "missing_points",
-            []
-        )
-
-        llm_feedback = semantic_result.get(
-            "llm_feedback",
-            ""
-        )
-
-
-        # ----------------------------------------------------
-        # STEP 8: FORMAT MISSING CONCEPTS
-        # ----------------------------------------------------
-
-        if missing_points:
-
-            missing_text = "\n".join(
-
-                f"- {point}"
-
-                for point in missing_points
-            )
-
-        else:
-
-            missing_text = (
-                "No major missing concepts identified."
+            print(f"[VBCUA DEBUG] Topic received: {topic!r}")
+            semantic_result = calculate_similarity(
+                transcript,
+                topic
             )
 
 
-        # ====================================================
-        # STEP 9: COMBINED FEEDBACK
-        #
-        # This is sent to the existing UI.
-        #
-        # We are NOT changing the UI.
-        # ====================================================
+            # ====================================================
+            # STEP 4: AUDIO ANALYSIS
+            # ====================================================
 
-        combined_feedback = f"""
-AI Answer Evaluation
-
-Status:
-{llm_status}
-
-LLM Score:
-{llm_score}%
-
-Correct Answer:
-{correct_answer}
-
-Explanation:
-{explanation}
-
-Missing Concepts:
-{missing_text}
-
-AI Feedback:
-{llm_feedback}
-
-Speech Analysis:
-{score_result["feedback"]}
-"""
+            audio_features = extract_audio_features(
+                audio_file_path,
+                transcript
+            )
 
 
-        # ====================================================
-        # STEP 10: GENERATE PDF
-        # ====================================================
+            # ====================================================
+            # STEP 5: GENERATE WAVEFORM
+            # ====================================================
 
-        pdf_path = generate_pdf({
+            waveform_path = generate_waveform(
+                audio_file_path
+            )
 
-            "topic": topic,
+            # Make sure the returned path is an absolute path
+            waveform_path = str(
+                Path(waveform_path).resolve()
+            )
 
-            "transcript": transcript,
 
-            "similarity_score": (
+            # ====================================================
+            # STEP 6: EXISTING FINAL SCORING
+            # ====================================================
+
+            score_result = calculate_final_score(
+
                 semantic_result[
                     "similarity_score"
-                ]
-            ),
+                ],
 
-            "fluency_score": (
-                score_result[
-                    "fluency_score"
-                ]
-            ),
+                audio_features
 
-            "final_score": (
-                score_result[
-                    "final_score"
-                ]
-            ),
-
-            "understanding_level": (
-                semantic_result[
-                    "understanding_level"
-                ]
-            ),
-
-            "feedback": combined_feedback
-
-        })
+            )
 
 
-        # ====================================================
-        # STEP 11: SAVE TO DATABASE
-        # ====================================================
+            # ====================================================
+            # STEP 7: GET LLM RESULTS
+            # ====================================================
 
-        save_result = save_analysis(
+            llm_status = semantic_result.get(
+                "llm_status",
+                "Not Available"
+            )
 
-            user_id=user_id,
+            llm_score = semantic_result.get(
+                "llm_score",
+                0
+            )
 
-            topic=topic,
+            correct_answer = semantic_result.get(
+                "correct_answer",
+                ""
+            )
 
-            transcription=transcript,
+            explanation = semantic_result.get(
+                "explanation",
+                ""
+            )
 
-            semantic_score=(
-                semantic_result[
-                    "similarity_score"
-                ]
-            ),
+            missing_points = semantic_result.get(
+                "missing_points",
+                []
+            )
 
-            fluency_score=(
-                score_result[
-                    "fluency_score"
-                ]
-            ),
-
-            overall_score=(
-                score_result[
-                    "final_score"
-                ]
-            ),
-
-            feedback=combined_feedback,
-
-            pdf_path=pdf_path
-
-        )
+            llm_feedback = semantic_result.get(
+                "llm_feedback",
+                ""
+            )
 
 
-        # ====================================================
-        # STEP 12: RETURN RESULT
-        #
-        # Existing fields are preserved.
-        # New AI fields are added.
-        # ====================================================
+            # ====================================================
+            # STEP 8: FORMAT MISSING CONCEPTS
+            # ====================================================
 
-        return {
+            if missing_points:
 
-            "status": "success",
+                missing_text = "\n".join(
 
-            "filename": file.filename,
+                    f"- {point}"
 
-            "user_id": user_id,
+                    for point in missing_points
 
-            "topic": topic,
+                )
 
-            # ----------------------------------------------
-            # SPEECH TO TEXT
-            # ----------------------------------------------
+            else:
 
-            "transcript": transcript,
+                missing_text = (
+                    "No major missing concepts identified."
+                )
 
 
-            # ----------------------------------------------
-            # SEMANTIC / AI EVALUATION
-            # ----------------------------------------------
+            # ====================================================
+            # STEP 9: COMBINED FEEDBACK
+            # ====================================================
 
-            "reference": semantic_result.get(
-                "reference",
-                correct_answer
-            ),
+            combined_feedback = f"""
+    AI Answer Evaluation
 
-            "similarity_score": (
-                semantic_result[
-                    "similarity_score"
-                ]
-            ),
+    Status:
+    {llm_status}
 
-            "understanding_level": (
-                semantic_result[
-                    "understanding_level"
-                ]
-            ),
+    LLM Score:
+    {llm_score}%
 
+    Correct Answer:
+    {correct_answer}
 
-            # ----------------------------------------------
-            # NEW LLM INFORMATION
-            # ----------------------------------------------
+    Explanation:
+    {explanation}
 
-            "llm_status": llm_status,
+    Missing Concepts:
+    {missing_text}
 
-            "llm_score": llm_score,
+    AI Feedback:
+    {llm_feedback}
 
-            "correct_answer": correct_answer,
-
-            "explanation": explanation,
-
-            "missing_points": missing_points,
-
-            "llm_feedback": llm_feedback,
+    Speech Analysis:
+    {score_result["feedback"]}
+    """
 
 
-            # ----------------------------------------------
-            # AUDIO ANALYSIS
-            # ----------------------------------------------
+            # ====================================================
+            # STEP 10: GENERATE PDF REPORT
+            # ====================================================
 
-            "audio_features": audio_features,
+            pdf_path = generate_pdf({
 
-            "fluency_score": (
-                score_result[
-                    "fluency_score"
-                ]
-            ),
+                "topic": topic,
 
+                "transcript": transcript,
 
-            # ----------------------------------------------
-            # EXISTING FINAL SCORE
-            # ----------------------------------------------
+                "similarity_score": (
+                    semantic_result[
+                        "similarity_score"
+                    ]
+                ),
 
-            "final_score": (
-                score_result[
-                    "final_score"
-                ]
-            ),
+                "fluency_score": (
+                    score_result[
+                        "fluency_score"
+                    ]
+                ),
 
+                "final_score": (
+                    score_result[
+                        "final_score"
+                    ]
+                ),
 
-            # ----------------------------------------------
-            # COMBINED FEEDBACK
-            # ----------------------------------------------
+                "understanding_level": (
+                    semantic_result[
+                        "understanding_level"
+                    ]
+                ),
 
-            "feedback": combined_feedback,
+                "llm_status": llm_status,
 
+                "llm_score": llm_score,
 
-            # ----------------------------------------------
-            # WAVEFORM
-            # ----------------------------------------------
+                "correct_answer": correct_answer,
 
-            "waveform": waveform_path,
+                "explanation": explanation,
 
+                "missing_points": missing_points,
 
-            # ----------------------------------------------
-            # PDF
-            # ----------------------------------------------
+                "llm_feedback": llm_feedback,
 
-            "pdf_path": pdf_path,
+                "feedback": combined_feedback
 
-
-            # ----------------------------------------------
-            # DATABASE
-            # ----------------------------------------------
-
-            "database_save": save_result
-
-        }
+            })
 
 
-    # ========================================================
-    # ERROR HANDLING
-    # ========================================================
+            # ----------------------------------------------------
+            # Convert generated PDF path to absolute path
+            # ----------------------------------------------------
+
+            if pdf_path:
+
+                pdf_path = Path(
+                    str(pdf_path)
+                )
+
+                # If report_generator returned a relative path,
+                # first check whether it already exists relative
+                # to the current working directory.
+
+                if not pdf_path.is_absolute():
+
+                    current_path = Path.cwd() / pdf_path
+
+                    backend_path = BASE_DIR / pdf_path
+
+                    if current_path.exists():
+
+                        pdf_path = current_path
+
+                    elif backend_path.exists():
+
+                        pdf_path = backend_path
+
+                    else:
+
+                        # Default location
+                        pdf_path = backend_path
+
+                pdf_path = pdf_path.resolve()
+
+            else:
+
+                pdf_path = None
+
+
+            # ====================================================
+            # STEP 11: VERIFY GENERATED FILES
+            # ====================================================
+
+            waveform_exists = (
+                waveform_path
+                and Path(waveform_path).exists()
+            )
+
+            pdf_exists = (
+                pdf_path
+                and pdf_path.exists()
+            )
+
+
+            # ====================================================
+            # STEP 12: SAVE TO DATABASE
+            # ====================================================
+
+            save_result = save_analysis(
+
+                user_id=user_id,
+
+                topic=topic,
+
+                transcription=transcript,
+
+                semantic_score=(
+                    semantic_result[
+                        "similarity_score"
+                    ]
+                ),
+
+                fluency_score=(
+                    score_result[
+                        "fluency_score"
+                    ]
+                ),
+
+                overall_score=(
+                    score_result[
+                        "final_score"
+                    ]
+                ),
+
+                feedback=combined_feedback,
+
+                pdf_path=(
+                    str(pdf_path)
+                    if pdf_path
+                    else ""
+                )
+
+            )
+
+
+            # ====================================================
+            # STEP 13: RETURN RESULT
+            # ====================================================
+
+            return {
+
+                "status": "success",
+
+                "filename": file.filename,
+
+                "user_id": user_id,
+
+                "topic": topic,
+
+
+                # ----------------------------------------------
+                # SPEECH TO TEXT
+                # ----------------------------------------------
+
+                "transcript": transcript,
+
+
+                # ----------------------------------------------
+                # SEMANTIC / AI EVALUATION
+                # ----------------------------------------------
+
+                "reference": semantic_result.get(
+                    "reference",
+                    correct_answer
+                ),
+
+                "similarity_score": (
+                    semantic_result[
+                        "similarity_score"
+                    ]
+                ),
+
+                "understanding_level": (
+                    semantic_result[
+                        "understanding_level"
+                    ]
+                ),
+
+
+                # ----------------------------------------------
+                # LLM INFORMATION
+                # ----------------------------------------------
+
+                "llm_status": llm_status,
+
+                "llm_score": llm_score,
+
+                "correct_answer": correct_answer,
+
+                "explanation": explanation,
+
+                "missing_points": missing_points,
+
+                "llm_feedback": llm_feedback,
+
+
+                # ----------------------------------------------
+                # AUDIO ANALYSIS
+                # ----------------------------------------------
+
+                "audio_features": audio_features,
+
+                "fluency_score": (
+                    score_result[
+                        "fluency_score"
+                    ]
+                ),
+
+
+                # ----------------------------------------------
+                # FINAL SCORE
+                # ----------------------------------------------
+
+                "final_score": (
+                    score_result[
+                        "final_score"
+                    ]
+                ),
+
+
+                # ----------------------------------------------
+                # COMBINED FEEDBACK
+                # ----------------------------------------------
+
+                "feedback": combined_feedback,
+
+
+                # ----------------------------------------------
+                # WAVEFORM
+                # ----------------------------------------------
+
+                "waveform": (
+                    str(waveform_path)
+                    if waveform_path
+                    else None
+                ),
+
+                "waveform_exists": waveform_exists,
+
+
+                # ----------------------------------------------
+                # PDF REPORT
+                # ----------------------------------------------
+
+                "pdf_path": (
+                    str(pdf_path)
+                    if pdf_path
+                    else None
+                ),
+
+                "pdf_exists": pdf_exists,
+
+
+                # ----------------------------------------------
+                # DATABASE
+                # ----------------------------------------------
+
+                "database_save": save_result
+
+            }
+
+
+        # ========================================================
+        # ERROR HANDLING
+        # ========================================================
 
     except Exception as e:
 
@@ -515,6 +631,14 @@ Speech Analysis:
 # ============================================================
 # SAVE ANALYSIS
 # ============================================================
+
+    finally:
+        if MORSE_ENABLED:
+            try:
+                morse_ai.flush()
+            except Exception as morse_error:
+                print(f'Morse AI flush warning: {morse_error}')
+
 
 @app.post("/save-analysis")
 def save_analysis_api(

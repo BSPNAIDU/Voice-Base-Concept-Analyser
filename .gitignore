@@ -1,19 +1,34 @@
-venv/
+﻿venv/
 .env
+.env.*
+!.env.example
+
 __pycache__/
-*.pyc
+*.py[cod]
 .pytest_cache/
 .streamlit/secrets.toml
-
-uploads/*
-!uploads/.gitkeep
-
-reports/*
-!reports/.gitkeep
 
 *.db
 *.sqlite
 *.sqlite3
 
+uploads/
+reports/
+backend/uploads/
+backend/reports/
+
+*.wav
+*.mp3
+*.m4a
+
+*.bak
+*.backup_*
+
 .vscode/
 .DS_Store
+
+apply_learning_guidance.py
+finish_frontend.py
+fix_learning_guidance.py
+
+python ppt.pptx

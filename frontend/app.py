@@ -985,6 +985,71 @@ def upload_audio_page():
 # Results Page
 # =====================================================
 
+
+
+def display_learning_guidance(result):
+    """Display Gemini-based personalized learning guidance."""
+
+    st.subheader("Personalized Learning Guidance")
+
+    status = str(result.get("llm_status") or "Unavailable")
+    status_lower = status.lower()
+
+    st.write("**Gemini Evaluation Status:**", status)
+
+    score = result.get("llm_score")
+    if score is not None:
+        st.metric("Gemini Evaluation Score", f"{score}%")
+
+    unavailable = any(
+        term in status_lower
+        for term in ("unavailable", "not configured", "error", "failed")
+    )
+
+    if unavailable:
+        st.warning(
+            "Personalized AI guidance is unavailable because "
+            "the Gemini evaluation could not be completed."
+        )
+        return
+
+    reference = result.get("correct_answer")
+    explanation = result.get("explanation")
+    missing = result.get("missing_points") or []
+    feedback = result.get("llm_feedback")
+
+    st.markdown("**Reference / Correct Answer**")
+    st.write(reference or "Not available")
+
+    st.markdown("**AI Evaluation Explanation**")
+    st.write(explanation or "Not available")
+
+    st.markdown("**Concepts to Improve**")
+    if isinstance(missing, str):
+        missing = [missing] if missing.strip() else []
+
+    if missing:
+        for item in missing:
+            st.write(f"- {item}")
+    else:
+        st.write("No major missing concepts were identified.")
+
+    st.markdown("**What to Learn Next**")
+    if missing:
+        st.write(
+            "Review the concepts listed above, understand them, "
+            "and explain the topic again in your own words."
+        )
+    else:
+        st.write(
+            "Practise another example and explain the topic again "
+            "in your own words."
+        )
+
+    st.markdown("**AI Feedback**")
+    st.write(feedback or "Not available")
+
+
 def results_page():
 
     st.title(
@@ -1001,6 +1066,7 @@ def results_page():
 
     result = st.session_state.result
 
+    display_learning_guidance(result)
     st.subheader(
         "📚 Selected Topic"
     )
@@ -1164,6 +1230,7 @@ def current_report_page():
 
     result = st.session_state.result
 
+    display_learning_guidance(result)
     st.success(
         "✅ Report generated successfully"
     )
