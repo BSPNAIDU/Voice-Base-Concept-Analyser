@@ -18,7 +18,7 @@ st.set_page_config(
 # Backend API URLs
 # =====================================================
 
-BACKEND_URL = "http://127.0.0.1:8000"
+BACKEND_URL = os.getenv("BACKEND_URL", "http://127.0.0.1:8000")
 
 LOGIN_URL = f"{BACKEND_URL}/login"
 REGISTER_URL = f"{BACKEND_URL}/register"
