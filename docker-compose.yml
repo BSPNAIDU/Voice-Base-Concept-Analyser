@@ -1,0 +1,59 @@
+﻿services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    container_name: vbcua-backend
+
+    command: uvicorn backend.api:app --host 0.0.0.0 --port 8000
+
+    env_file:
+      - .env
+
+    volumes:
+      - ./database.db:/app/database.db
+      - ./backend/uploads:/app/backend/uploads
+      - ./backend/reports:/app/backend/reports
+      - ./models:/app/models
+      - huggingface-cache:/root/.cache/huggingface
+
+    ports:
+      - "8000:8000"
+
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/')"
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    container_name: vbcua-frontend
+
+    command: streamlit run frontend/app.py --server.address 0.0.0.0 --server.port 8501
+
+    environment:
+      BACKEND_URL: http://backend:8000
+
+    ports:
+      - "8501:8501"
+
+    depends_on:
+      backend:
+        condition: service_healthy
+
+    restart: unless-stopped
+
+volumes:
+  huggingface-cache:
